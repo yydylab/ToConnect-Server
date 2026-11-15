@@ -1,10 +1,18 @@
-.PHONY: all web build docker local local-noupx run test clean release release-l
+.PHONY: all web build docker local local-noupx binary run test clean release release-l
 
 VERSION := $(shell cat version)
 
 ## 构建前端（Docker node:16-alpine）
 web:
 	bash scripts/build_web.sh
+
+## 构建前端 + 单文件二进制（产物 dist/remlink）
+binary: web
+	bash scripts/build_binary.sh
+
+## 仅构建单文件二进制（需先 make web）
+bin-only:
+	bash scripts/build_binary.sh
 
 ## 构建前端并构建 Docker 镜像
 build: web
@@ -53,6 +61,8 @@ help:
 	@echo "RemLink 构建命令:"
 	@echo ""
 	@echo "  make web        构建前端"
+	@echo "  make binary     构建前端 + 单文件二进制（dist/remlink）"
+	@echo "  make bin-only   仅构建二进制（需先 make web）"
 	@echo "  make build      构建前端 + Docker 镜像"
 	@echo "  make docker     构建 Docker 镜像"
 	@echo "  make local      本地编译二进制（musl + UPX）"
