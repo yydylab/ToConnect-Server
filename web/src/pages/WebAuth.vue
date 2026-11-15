@@ -13,6 +13,14 @@
     </div>
 
     <div class="webauth-card">
+      <!-- 左上角「上一步」按钮：仅在有历史时显示。
+           用于回退认证步骤（主要场景是重选用户组、重填手机号）。 -->
+      <button v-if="canGoBack" type="button" class="back-btn" :disabled="loading" @click="goBack"
+        :title="backLabel">
+        <i class="el-icon-back"></i>
+        <span>{{ backLabel }}</span>
+      </button>
+
       <!-- 品牌头部 -->
       <div class="webauth-header">
         <div class="brand-icon-wrap">
@@ -240,11 +248,32 @@ export default {
       phoneMasked: '',
       smsCountdown: 0,
       smsCountdownTimer: null,
+      // 步骤历史栈：记录走过的界面，供「返回上一步」使用。
+      // 存的是界面标识（identify / select_group / credentials / otp / ...），
+      // 不存表单值 —— 返回后表单保持原样（见 goBack 的说明），
+      // 用户可只改需要改的那一项。
+      stepHistory: [],
     }
   },
   computed: {
     isPhoneValid() {
       return /^1[3-9]\d{9}$/.test(this.phoneForm.phone)
+    },
+    // 是否可返回上一步。历史栈非空即可以。
+    canGoBack() {
+      return this.stepHistory.length > 0 && !this.loading
+    },
+    // 返回按钮文案：按上一个界面给出具体语义，比笼统的「返回」更清晰。
+    backLabel() {
+      const prev = this.stepHistory[this.stepHistory.length - 1]
+      switch (prev) {
+        case 'select_group':
+          return '重选用户组'
+        case 'sms_phone':
+          return '重填手机号'
+        default:
+          return '上一步'
+      }
     },
   },
   created() {
@@ -343,6 +372,7 @@ export default {
       }
     },
     enterCredentials(data) {
+      this.pushHistory()
       this.step = 'credentials'
       this.hint = data.hint || ''
       this.usernameField = data.username || ''
@@ -351,7 +381,61 @@ export default {
         this.credForm.username = data.username
       }
     },
+    // 记录当前界面到历史栈，供「返回上一步」使用。
+    //
+    // 只在进入新界面时调用（enter* 系列）。不记录表单值：返回时表单
+    // 保持原样，用户可只改需要改的那一项（例如只重选用户组，
+    // 账号密码仍是已填的）。
+    //
+    // 防重复：若栈顶已是同一界面则不重复压入，避免同一界面因多次
+    // 响应（如重试）而堆叠出多个相同历史项。
+    pushHistory() {
+      const top = this.stepHistory[this.stepHistory.length - 1]
+      if (top !== this.step) {
+        this.stepHistory.push(this.step)
+      }
+    },
+    // 返回上一步。
+    //
+    // 纯前端状态回退，不发请求 —— 这是关键设计：
+    //   服务端的认证管道是「有状态」的，一旦提交凭据就可能推进 StepIdx。
+    //   若为了返回而调服务端接口，会污染管道状态（甚至把会话推进到
+    //   已通过某步），导致重新提交时行为异常。
+    //   而用户「选错用户组想重选」这个场景，只需要回到选组界面重新选，
+    //   选完会走 submitGroup → 服务端按新组重建管道，状态自然重置。
+    //
+    // 因此这里只做：弹出历史栈 + 切回上一个界面 + 清掉错误提示。
+    goBack() {
+      if (this.loading || this.stepHistory.length === 0) return
+      const prev = this.stepHistory.pop()
+      this.error = ''
+      this.hint = ''
+      // 清掉上一次的密码与验证码，避免用户误以为已经填过
+      this.credForm.password = ''
+      this.otpForm.code = ''
+      this.smsForm.code = ''
+      this.changePwdForm.new_password = ''
+      this.changePwdForm.confirm_password = ''
+
+      if (prev === 'select_group') {
+        // 回到选组界面：保留 selectedGroup 便于用户看清之前选了什么，
+        // 但重新选择会覆盖它。若组列表为空（首次是从 identify 进来的），
+        // 需要重新拉一次。
+        this.step = 'select_group'
+        if (!this.groups.length && this.fallbackGroups.length) {
+          this.groups = this.fallbackGroups.slice()
+        }
+        return
+      }
+      if (prev === 'identify') {
+        this.step = 'identify'
+        return
+      }
+      // 其余情况直接回到记录的那个界面
+      this.step = prev
+    },
     enterSmsPhone(data) {
+      this.pushHistory()
       this.step = 'sms_phone'
       this.hint = data.hint || ''
       this.phoneForm.phone = ''
@@ -372,16 +456,19 @@ export default {
       }
     },
     enterOtp(data) {
+      this.pushHistory()
       this.step = 'otp'
       this.hint = data.hint || ''
       this.otpForm.code = ''
     },
     enterRadius(data) {
+      this.pushHistory()
       this.step = 'radius'
       this.challengeMsg = data.challenge_msg || ''
       this.credForm.password = ''
     },
     enterChangePwd(data) {
+      this.pushHistory()
       this.step = 'change_pwd'
       this.hint = data.hint || ''
       this.changePwdForm.new_password = ''
@@ -607,14 +694,21 @@ export default {
 </script>
 
 <style scoped>
-/* 页面容器 — 深色渐变背景，与门户/管理后台一致 */
+/* 页面容器 — 亮色留白背景。
+ *
+ * 设计变更（v0.19.3）：原为深色渐变（#1b2138 → #2a3a5c → #1a3668），
+ * 在客户端内置 WebView 中显得压抑，且与白色认证卡片对比过强。
+ * 现改为浅灰蓝背景 + 白色卡片，观感更接近企业登录页。
+ *
+ * 暗色模式仍由 html.dark 覆盖（见文件末尾），保持原有深色方案。
+ */
 .webauth-page {
   min-height: 100vh;
   min-height: 100dvh;
   display: flex;
   justify-content: center;
   align-items: center;
-  background: linear-gradient(135deg, #1b2138 0%, #2a3a5c 40%, #1a3668 100%);
+  background: #f1f5f9;
   position: relative;
   overflow-x: hidden;
   /* 确保 WebView 中背景铺满 */
@@ -623,18 +717,20 @@ export default {
   padding: 16px;
 }
 
+/* 亮色模式下的背景装饰圆：深色模式下为白色低透明度，亮色下改用极淡的品牌色，
+ * 否则白色圆在浅灰背景上完全不可见。 */
+.bg-circle {
+  position: absolute;
+  border-radius: 50%;
+  background: rgba(16, 185, 129, 0.05);
+}
+
 /* 背景装饰圆 */
 .webauth-bg {
   position: fixed;
   inset: 0;
   z-index: 0;
   pointer-events: none;
-}
-
-.bg-circle {
-  position: absolute;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.03);
 }
 
 .bg-circle-1 {
@@ -656,20 +752,73 @@ export default {
   height: 200px;
   bottom: 30%;
   right: 15%;
-  background: rgba(64, 158, 255, 0.06);
+  background: rgba(16, 185, 129, 0.08);
 }
 
 /* 认证卡片 */
 .webauth-card {
   position: relative;
   z-index: 1;
-  width: 420px;
+  /* 用户组改为三列后需要更宽的卡片，否则每列过窄、组名会折行 */
+  width: 640px;
   max-width: 100%;
-  padding: 40px 40px 32px;
-  background: var(--bg-card);
+  padding: 36px 36px 30px;
+  background: #fff;
   border-radius: 16px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  /* 亮色背景上用柔和阴影分层，替代原来的白色描边（浅色下不可见） */
+  box-shadow: 0 10px 40px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.06);
   box-sizing: border-box;
+}
+
+/* 返回上一步按钮（卡片左上角）
+ *
+ * 绝对定位在卡片内，不占据文档流，因此不会挤压下方的品牌头部。
+ * 视觉上刻意做得轻量（无背景、灰色文字），避免与主操作按钮争夺注意力。
+ */
+.back-btn {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #6b7280;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  z-index: 2;
+}
+
+.back-btn:hover {
+  background: #f3f4f6;
+  color: #374151;
+}
+
+.back-btn:active {
+  background: #e5e7eb;
+}
+
+.back-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.back-btn i {
+  font-size: 14px;
+}
+
+/* 移动端：卡片是全屏白底，按钮贴左上角更符合原生习惯 */
+@media (max-width: 480px) {
+  .back-btn {
+    top: 12px;
+    left: 12px;
+    padding: 8px 10px;
+  }
 }
 
 /* 自定义页脚（品牌设置中的页脚文本） */
@@ -738,14 +887,21 @@ export default {
   margin-bottom: 20px;
 }
 
-/* 组选择网格 */
+/* 组选择网格
+ *
+ * 设计变更（v0.19.3）：
+ *  1. 两列 → 三列。用户组通常 4~9 个，三列可在 1~3 行内排完；
+ *  2. 移除 max-height:300px + overflow-y:auto 的局部滚动条。
+ *     原设计组数一多就在卡片内出现细滚动条，既难看清又难点击；
+ *     现在改为不限制高度，由整页滚动兜底（页面本身可滚动）；
+ *  3. 行高压缩（卡片内边距 18px → 14px），保证 9 个组仍能一屏放下。
+ */
 .group-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 10px;
   margin-bottom: 20px;
-  max-height: 300px;
-  overflow-y: auto;
+  /* 关键：不设 max-height / overflow，彻底去掉局部滚动条 */
   padding: 2px;
 }
 
@@ -754,28 +910,28 @@ export default {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  padding: 18px 12px 14px;
-  border: 2px solid var(--border-color-light);
+  gap: 6px;
+  padding: 14px 10px 12px;
+  border: 2px solid #e5e7eb;
   border-radius: 12px;
   cursor: pointer;
   transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-  background: var(--bg-card);
+  background: #fff;
   animation: cardIn 0.4s ease-out both;
 }
 
 .group-card:hover {
-  border-color: var(--color-primary-light);
-  background: var(--color-primary-bg);
+  border-color: #6ee7b7;
+  background: #f0fdf4;
   transform: translateY(-2px);
-  box-shadow: 0 6px 20px rgba(64, 158, 255, 0.1);
+  box-shadow: 0 6px 20px rgba(16, 185, 129, 0.12);
 }
 
 .group-card.active {
-  border-color: var(--color-primary);
-  background: linear-gradient(135deg, var(--color-primary-bg) 0%, var(--color-primary-bg) 100%);
+  border-color: #10b981;
+  background: #ecfdf5;
   transform: translateY(-2px);
-  box-shadow: 0 6px 24px rgba(64, 158, 255, 0.18);
+  box-shadow: 0 6px 24px rgba(16, 185, 129, 0.2);
 }
 
 .group-card-icon {
@@ -795,28 +951,23 @@ export default {
 
 .group-card.active .group-card-icon {
   transform: scale(1.08);
-  box-shadow: 0 4px 12px rgba(64, 158, 255, 0.3);
+  box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3);
 }
 
-/* 不同颜色方案 */
-.group-card-icon.icon-0 {
-  background: linear-gradient(135deg, var(--color-primary), #66b1ff);
-}
-
-.group-card-icon.icon-1 {
-  background: linear-gradient(135deg, var(--color-success), #85ce61);
-}
-
-.group-card-icon.icon-2 {
-  background: linear-gradient(135deg, var(--color-warning), #ebb563);
-}
-
-.group-card-icon.icon-3 {
-  background: linear-gradient(135deg, var(--color-danger), #f89898);
-}
-
+/* 图标配色：统一为绿色系，与选中态品牌色一致。
+ * 原为 5 种彩色（蓝/绿/黄/红/紫），在白色背景上过于花哨，
+ * 且与「选中 = 绿色」的语义冲突（红黄图标容易被误读为警告）。 */
+.group-card-icon.icon-0,
+.group-card-icon.icon-1,
+.group-card-icon.icon-2,
+.group-card-icon.icon-3,
 .group-card-icon.icon-4 {
-  background: linear-gradient(135deg, #6366f1, #818cf8);
+  background: linear-gradient(135deg, #10b981, #34d399);
+}
+
+/* 选中后图标加深，强化当前选择 */
+.group-card.active .group-card-icon {
+  background: linear-gradient(135deg, #059669, #10b981);
 }
 
 .group-card-body {
@@ -827,26 +978,26 @@ export default {
 }
 
 .group-card-name {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: #1f2937;
   text-align: center;
   word-break: break-all;
   line-height: 1.3;
 }
 
 .group-card.active .group-card-name {
-  color: var(--color-primary);
+  color: #059669;
 }
 
 .group-card-hint {
   font-size: 11px;
-  color: var(--text-placeholder);
+  color: #9ca3af;
 }
 
 .group-card.active .group-card-hint {
-  color: var(--color-primary);
-  opacity: 0.7;
+  color: #10b981;
+  opacity: 0.8;
 }
 
 .group-card-check {
@@ -856,11 +1007,11 @@ export default {
   width: 22px;
   height: 22px;
   border-radius: 50%;
-  background: var(--color-primary);
+  background: #10b981;
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 2px 8px rgba(64, 158, 255, 0.35);
+  box-shadow: 0 2px 8px rgba(16, 185, 129, 0.35);
   animation: popIn 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
@@ -990,6 +1141,32 @@ export default {
   font-size: 15px;
   letter-spacing: 4px;
   font-weight: 600;
+}
+
+/* 主按钮使用淡蓝色。
+ *
+ * 设计变更（v0.20.0）：先前的绿色按钮（#10b981）被用户否决
+ * （「淡绿色不好看」），改回蓝色系。这里取比 Element 默认蓝
+ * (#409EFF) 更柔和一点的 #5B9BF8，与白色卡片搭配更清爽。
+ *
+ * 注意：用户组选中态仍保持绿色 #10b981 —— 用户只对按钮颜色提了意见，
+ * 选中态未要求改动。
+ */
+.webauth-card .el-button--primary {
+  background: #5b9bf8;
+  border-color: #5b9bf8;
+}
+
+.webauth-card .el-button--primary:hover,
+.webauth-card .el-button--primary:focus {
+  background: #7db0fa;
+  border-color: #7db0fa;
+}
+
+.webauth-card .el-button--primary.is-disabled,
+.webauth-card .el-button--primary.is-disabled:hover {
+  background: #bfd8fd;
+  border-color: #bfd8fd;
 }
 
 /* 完成状态 */
