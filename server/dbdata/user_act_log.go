@@ -222,6 +222,19 @@ var verRe = regexp.MustCompile(`^(\d+\.?)+$`)
 // 取版本号开头的数字与点部分，如： 9.12-unknown 这类带后缀的版本
 var verPrefixRe = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)*`)
 
+// 匹配 UA 中的 product/version 对，用于取 RemLink 客户端自身版本号。
+//
+// 支持两种写法（均为 RemLink 客户端发出）：
+//
+//	RemLink/1.0.24          —— 标准 product/version
+//	RemLink-Client/1.0.24   —— 带连字符的产品名
+//
+// 之所以需要它：RemLink 为兼容旧服务端的 UA 校验，UA 末尾仍保留 AnyConnect
+// 的伪装版本号（如 "AnyConnect RemLink/1.0.24 Android_arm64 4.10.07062"）。
+// 若沿用「取最后一个空格片段」的历史逻辑，审计日志会显示成 4.10.07062，
+// 而不是客户端真实版本 1.0.24。
+var uaVerPairRe = regexp.MustCompile(`remlink(?:-client)?/([0-9][0-9.]*)`)
+
 // 从常见浏览器 UA 中提取浏览器名称和版本
 func parseBrowserUA(userAgent string) (name, version string) {
 	ua := strings.ToLower(userAgent)
@@ -264,6 +277,17 @@ func parseBrowserUA(userAgent string) (name, version string) {
 }
 
 // 从 User-Agent 解析操作系统、客户端类型和版本
+//
+// 版本提取策略（按优先级）：
+//  1. 若存在形如 "Client/1.0.24" 或 "RemLink/1.0.24" 的 product/version 对，
+//     取该版本号。这是 RemLink 客户端采用的格式，能准确反映自身版本。
+//  2. 否则退回历史行为：取 UA 最后一个空格分隔片段的开头数字。
+//     这是 AnyConnect / OpenConnect 的格式（如 "AnyConnect Android_arm64 4.10.07062"）。
+//
+// 之所以要区分：RemLink 客户端为兼容服务端 UA 校验，UA 形如
+//   "AnyConnect RemLink/1.0.24 Android_arm64 4.10.07062"
+// 末尾仍是 AnyConnect 的伪装版本号，若沿用「取最后一段」会读到 4.10.07062
+// 而不是真实的 1.0.24。
 func (ua *UserActLogProcess) ParseUserAgent(userAgent string) (os_idx, client_idx uint8, ver string) {
 	userAgent = strings.ToLower(userAgent)
 	if len(userAgent) == 0 {
@@ -272,9 +296,13 @@ func (ua *UserActLogProcess) ParseUserAgent(userAgent string) (os_idx, client_id
 	os_idx = ua.OSIdx(userAgent)
 	// 客户端类型判定
 	// openconnect必须在 anyconnect 之前判定，否则会被误识别成 AnyConnect
+	// remlink 必须在 anyconnect 之前判定：RemLink 客户端为兼容旧服务端，
+	// UA 里仍保留 anyconnect 前缀，若先匹配 anyconnect 会被误判成 Cisco 客户端。
 	switch {
 	case strings.Contains(userAgent, "openconnect") || strings.Contains(userAgent, "open anyconnect"):
 		client_idx = 2
+	case strings.Contains(userAgent, "remlink"):
+		client_idx = 3
 	case strings.Contains(userAgent, "anyconnect"):
 		client_idx = 1
 	case strings.Contains(userAgent, "anylink"):
@@ -282,6 +310,15 @@ func (ua *UserActLogProcess) ParseUserAgent(userAgent string) (os_idx, client_id
 	default:
 		client_idx = 0
 	}
+
+	// 优先取 product/version 对中的版本（RemLink 格式）
+	if m := uaVerPairRe.FindStringSubmatch(userAgent); len(m) > 1 {
+		if v := verPrefixRe.FindString(m[1]); verRe.MatchString(v) {
+			return os_idx, client_idx, v
+		}
+	}
+
+	// 退回历史行为：最后一个空格片段
 	uaSlice := strings.Split(userAgent, " ")
 	ver = uaSlice[len(uaSlice)-1]
 	if len(ver) > 0 && ver[0] == 'v' {

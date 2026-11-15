@@ -35,12 +35,21 @@ func LinkAuth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 判断 AnyConnect 客户端
+	// 判断 AnyConnect 兼容客户端。
+	//
+	// RemLink 客户端为兼容性沿用 AnyConnect 协议栈，UA 形如：
+	//   "AnyConnect RemLink/1.0.24 Android_arm64 4.10.07062"
+	// 因此这里只需按 anyconnect 前缀放行即可；额外显式列出 remlink，
+	// 是为了兼容「未来 RemLink 去掉 anyconnect 前缀」的情形，避免届时
+	// 所有客户端被 403 拒绝。
 	userAgent := strings.ToLower(r.UserAgent())
 	xAggregateAuth := r.Header.Get("X-Aggregate-Auth")
 	xTranscendVersion := r.Header.Get("X-Transcend-Version")
-	if !((strings.Contains(userAgent, "anyconnect") || strings.Contains(userAgent, "openconnect") || strings.Contains(userAgent, "anylink")) &&
-		xAggregateAuth == "1" && xTranscendVersion == "1") {
+	isAnyConnectCompat := strings.Contains(userAgent, "anyconnect") ||
+		strings.Contains(userAgent, "openconnect") ||
+		strings.Contains(userAgent, "anylink") ||
+		strings.Contains(userAgent, "remlink")
+	if !(isAnyConnectCompat && xAggregateAuth == "1" && xTranscendVersion == "1") {
 		w.WriteHeader(http.StatusForbidden)
 		fmt.Fprintf(w, "error request")
 		return

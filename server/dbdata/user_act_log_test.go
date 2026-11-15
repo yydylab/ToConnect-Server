@@ -127,6 +127,41 @@ func TestParseUserAgent(t *testing.T) {
 			args: args{userAgent: "anyconnect android 4.10.05096"},
 			want: res{os_idx: 4, client_idx: 1, ver: "4.10.05096"},
 		},
+		// RemLink 客户端：UA 以 AnyConnect 开头（兼容旧服务端 UA 校验），
+		// 中间插入 RemLink/<版本> 声明自身身份。
+		// 期望：识别为 RemLink（client_idx=3），版本取自身版本 1.0.24，
+		// 而不是末尾的伪装版本 4.10.07062。
+		{
+			name: "remlink android",
+			args: args{userAgent: "anyconnect remlink/1.0.24 android_arm64 4.10.07062"},
+			want: res{os_idx: 4, client_idx: 3, ver: "1.0.24"},
+		},
+		{
+			name: "remlink android 1.0.26",
+			args: args{userAgent: "anyconnect remlink/1.0.26 android_arm64 4.10.07062"},
+			want: res{os_idx: 4, client_idx: 3, ver: "1.0.26"},
+		},
+		{
+			name: "remlink windows 1.0.26",
+			args: args{userAgent: "anyconnect remlink/1.0.26 windows_amd64 4.10.07062"},
+			want: res{os_idx: 1, client_idx: 3, ver: "1.0.26"},
+		},
+		{
+			name: "remlink windows",
+			args: args{userAgent: "anyconnect remlink/1.0.24 windows_amd64 4.10.07062"},
+			want: res{os_idx: 1, client_idx: 3, ver: "1.0.24"},
+		},
+		{
+			name: "remlink-client 带连字符",
+			args: args{userAgent: "anyconnect remlink-client/2.1.0 android_arm64 4.10.07062"},
+			want: res{os_idx: 4, client_idx: 3, ver: "2.1.0"},
+		},
+		// 无 anyconnect 前缀的纯 RemLink UA（未来可能的形态）
+		{
+			name: "remlink 无兼容前缀",
+			args: args{userAgent: "remlink/1.0.24 android_arm64"},
+			want: res{os_idx: 4, client_idx: 3, ver: "1.0.24"},
+		},
 		{
 			name: "linux",
 			args: args{userAgent: "cisco anyconnect vpn agent for linux v7.08"},
