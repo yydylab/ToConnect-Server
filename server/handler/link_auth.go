@@ -266,12 +266,36 @@ func handleInit(w http.ResponseWriter, r *http.Request, cr *ClientRequest, errMs
 		return
 	}
 
+	// OpenConnect 按用户名过滤可选组
+	//
+	// 背景：原生客户端（含本项目的 Android 客户端）不像 WebAuth 网页那样
+	// 有「先输用户名、再按归属过滤组」的两步流程。若不处理，表单会把
+	// 全部启用组都列出来，用户必须手工挑一个；而绝大多数账号只关联
+	// 一个组，这一步纯属多余。
+	//
+	// 这里复用 init 请求里已携带的用户名（客户端在 init 阶段就会带上），
+	// 查出该用户实际关联且启用的组：
+	//   - 命中 1 个 → 表单里只放这一个组，客户端可直接自动提交
+	//   - 命中多个 → 仍按用户实际归属列出，避免让他选到不属于自己的组
+	//   - 查不到用户（用户名错/为空）→ 退回全部启用组，交给后续认证报错
+	//
+	// 注意：只在 UA 含 openconnect 时启用。AnyConnect 走 WebAuth 流程，
+	// 其组过滤由 EnableWebAuthGroupFilter 单独控制，不受此处影响。
+	groups := dbdata.GetGroupNamesNormal()
+	if strings.Contains(cr.UserAgent, "openconnect") && cr.Auth.Username != "" {
+		if filtered := dbdata.GetUserGroupNames(cr.Auth.Username); len(filtered) > 0 {
+			groups = filtered
+			base.Trace("OpenConnect 按用户过滤可选组: user=", cr.Auth.Username,
+				" groups=", filtered)
+		}
+	}
+
 	// SSO 组：返回 SAML 模板让客户端弹扫码窗口
 	if ssoType := authsrv.GetSSOType(cr.GroupSelect); ssoType != "" {
 		browserMode := samlBrowserMode(r, ssoType, cr.GroupSelect)
 		data := RequestData{
 			Group:       cr.GroupSelect,
-			Groups:      dbdata.GetGroupNamesNormal(),
+			Groups:      groups,
 			ServerAddr:  getServerAddr(r),
 			BrowserMode: browserMode,
 			SsoType:     ssoType,
@@ -281,7 +305,7 @@ func handleInit(w http.ResponseWriter, r *http.Request, cr *ClientRequest, errMs
 		return
 	}
 
-	data := RequestData{Group: cr.GroupSelect, Groups: dbdata.GetGroupNamesNormal(), Error: errMsg}
+	data := RequestData{Group: cr.GroupSelect, Groups: groups, Error: errMsg}
 	w.WriteHeader(http.StatusOK)
 	tplRequest(tpl_request, w, data)
 }

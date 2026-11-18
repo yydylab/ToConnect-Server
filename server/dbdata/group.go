@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -93,6 +94,63 @@ func GetGroupNamesNormal() []string {
 	}
 	if len(names) == 0 {
 		return []string{}
+	}
+	return names
+}
+
+// 返回指定用户实际关联、且处于启用状态的组名。
+//
+// 用途：OpenConnect 原生客户端的认证表单无法像 WebAuth 那样做
+// 「先输用户名再过滤组」的两步流程，会在 init 阶段就把组列表一起返回。
+// 若不做过滤，用户必须从全部组里手工挑一个 —— 而绝大多数账号只关联
+// 一个组，这一步完全多余。
+//
+// 返回值语义：
+//   - 用户存在且有可见组 → 返回这些组名（可能 1 个或多个）
+//   - 用户不存在、或无任何可见组 → 返回空切片，调用方应退回全部组
+//     （不能因为查不到就报错：用户名可能拼错，应让后续认证给出准确错误）
+//
+// 排序与 GetGroupNamesNormal 保持一致（按 Group 表查询顺序），
+// 保证同一用户每次看到的组顺序稳定。
+func GetUserGroupNames(username string) []string {
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return nil
+	}
+
+	var user User
+	if err := One("Username", username, &user); err != nil {
+		return nil
+	}
+	if len(user.Groups) == 0 {
+		return nil
+	}
+
+	// 只保留启用且未隐藏的组，避免把用户引导到不可用的组上
+	var datas []Group
+	if err := FindWhere(&datas, 0, 0, "status=1"); err != nil {
+		base.Error(err)
+		return nil
+	}
+	allowed := make(map[string]bool, len(datas))
+	for _, g := range datas {
+		if g.Hidden != 0 {
+			continue
+		}
+		allowed[g.Name] = true
+	}
+
+	var names []string
+	for _, g := range datas {
+		if g.Hidden != 0 {
+			continue
+		}
+		if !allowed[g.Name] {
+			continue
+		}
+		if slices.Contains(user.Groups, g.Name) {
+			names = append(names, g.Name)
+		}
 	}
 	return names
 }
