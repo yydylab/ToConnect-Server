@@ -40,15 +40,18 @@
 
 ### 2.2 `server/handler/link_auth.go`
 
-在 `handleInit()` 返回「组选择表单」之前，增加按用户名过滤：
+在 `handleInit()` 返回「组选择表单」之前，增加按用户名过滤（**纯新增分支**）：
 
-- 触发条件：`cr.Auth.Username != ""` 且 UA 含 `openconnect`（`strings.Contains(cr.UserAgent, "openconnect")`）。
+- 触发条件：`cr.Auth.Username != ""` 且 UA 含 **`toconnect`**（`strings.Contains(cr.UserAgent, "toconnect")`）。
+  - 客户端 UA 形如 `OpenConnect ToConnect Windows_amd64 vX.Y.Z`，`toconnect` 是客户端专为服务端识别而拼入的标识；
+  - 原生 OpenConnect 客户端 UA 为 `OpenConnect v9.21 ...`，**不含** `toconnect` → 不进入此分支，认证逻辑保持原样；
+  - UA 已由 `parseLinkAuthRequest()` 统一转小写，故直接按小写子串匹配即可。
 - 命中时把表单里的 `Groups` 换成 `GroupNamesForUser(...)` 的结果。
 - 未命中（用户名错/为空/无授权组）→ 保持原有「全部启用组」行为，交给后续认证报错。
-- 该文件原有的「UA 含 openconnect 且已带 `group-select` 时只回该组」逻辑保持不动。
+- 该文件原有的「UA 含 `openconnect` 且已带 `group-select` 时只回该组」逻辑属上游代码，**保持不动**。
 
-> 注意：**只在 OpenConnect 原生客户端路径生效**。AnyConnect 走 WebAuth 网页流程，
-> 其组过滤由上游独立的 `EnableWebAuthGroupFilter` 开关控制，两者互不影响。
+> 注意：本分支**只对 ToConnect 客户端生效**，不影响 RemLink 兼容的原生 OpenConnect 客户端、也不影响 AnyConnect。
+> AnyConnect 走 WebAuth 网页流程，其组过滤由上游独立的 `EnableWebAuthGroupFilter` 开关控制，两者互不影响。
 
 ### 2.3 `.github/workflows/release.yml`
 
